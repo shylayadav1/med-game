@@ -10,6 +10,58 @@
 
   var DEFAULT_CONDITIONS = (deps && Array.isArray(deps.CONDITIONS)) ? deps.CONDITIONS : [];
   var MAX_GUESSES = 6;
+  var FALLBACK_DIFFICULTY_META = {
+    easy: {
+      id: 'easy',
+      label: 'Easy',
+      audience: 'Younger Students',
+      shortDescription: 'For younger students — everyday conditions & plain-English clues'
+    },
+    medium: {
+      id: 'medium',
+      label: 'Medium',
+      audience: 'High School & College',
+      shortDescription: 'For high school & college students — deeper biology & clinical signs'
+    },
+    hard: {
+      id: 'hard',
+      label: 'Hard',
+      audience: 'Medical Students',
+      shortDescription: 'For medical students — board-style vignettes, labs & pathophysiology'
+    }
+  };
+
+  function normalizeDifficulty(difficulty) {
+    if (deps && typeof deps.normalizeDifficulty === 'function') {
+      return deps.normalizeDifficulty(difficulty);
+    }
+    if (typeof difficulty === 'string') {
+      var d = difficulty.trim().toLowerCase();
+      if (d === 'medium' || d === 'hard' || d === 'easy') {
+        return d;
+      }
+    }
+    return 'easy';
+  }
+
+  function getConditionsForDifficulty(difficulty) {
+    var diff = normalizeDifficulty(difficulty);
+    if (deps && typeof deps.getConditionsForDifficulty === 'function') {
+      return deps.getConditionsForDifficulty(diff);
+    }
+    if (deps && deps.CONDITIONS_BY_DIFFICULTY && Array.isArray(deps.CONDITIONS_BY_DIFFICULTY[diff])) {
+      return deps.CONDITIONS_BY_DIFFICULTY[diff];
+    }
+    return DEFAULT_CONDITIONS;
+  }
+
+  function getDifficultyMeta(difficulty) {
+    var diff = normalizeDifficulty(difficulty);
+    if (deps && typeof deps.getDifficultyMeta === 'function') {
+      return deps.getDifficultyMeta(diff);
+    }
+    return FALLBACK_DIFFICULTY_META[diff] || FALLBACK_DIFFICULTY_META.easy;
+  }
 
   function findConditionById(id, conditions) {
     var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
@@ -31,8 +83,11 @@
       throw new Error('createRoundState requires a valid condition object.');
     }
 
+    var difficulty = normalizeDifficulty(opts.difficulty || (condition && condition.difficulty));
+
     return {
       mode: opts.mode === 'practice' ? 'practice' : 'daily',
+      difficulty: difficulty,
       dateKey: opts.dateKey || null,
       caseNumber: opts.caseNumber !== undefined ? opts.caseNumber : null,
       targetId: condition.id,
@@ -88,8 +143,6 @@
   }
 
   function submitGuess(state, guessId, conditions) {
-    var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
-
     if (!state || state.status !== 'playing') {
       return {
         state: state,
@@ -97,6 +150,9 @@
         error: 'ROUND_COMPLETE'
       };
     }
+
+    var difficulty = normalizeDifficulty(state.difficulty);
+    var list = Array.isArray(conditions) ? conditions : getConditionsForDifficulty(difficulty);
 
     var guessCondition = findConditionById(guessId, list);
     var targetCondition = findConditionById(state.targetId, list);
@@ -146,6 +202,7 @@
 
     var nextState = {
       mode: state.mode,
+      difficulty: difficulty,
       dateKey: state.dateKey,
       caseNumber: state.caseNumber,
       targetId: state.targetId,
@@ -180,6 +237,7 @@
       };
     }
 
+    var difficulty = normalizeDifficulty(state.difficulty);
     var skipRecord = {
       type: 'skip',
       label: 'Requested next clue'
@@ -191,6 +249,7 @@
 
     var nextState = {
       mode: state.mode,
+      difficulty: difficulty,
       dateKey: state.dateKey,
       caseNumber: state.caseNumber,
       targetId: state.targetId,
@@ -205,12 +264,14 @@
     };
   }
 
-  function searchConditions(query, conditions, excludeIds) {
+  function searchConditions(query, conditionsOrDifficulty, excludeIds) {
     if (typeof query !== 'string' || !query.trim()) {
       return [];
     }
 
-    var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
+    var list = Array.isArray(conditionsOrDifficulty)
+      ? conditionsOrDifficulty
+      : getConditionsForDifficulty(conditionsOrDifficulty);
     var excluded = Array.isArray(excludeIds) ? excludeIds : [];
     var needle = query.trim().toLowerCase();
 
@@ -270,9 +331,12 @@
       return '';
     }
 
-    var header = state.mode === 'daily'
+    var diffMeta = getDifficultyMeta(state.difficulty);
+    var diffLabel = (diffMeta && diffMeta.label) ? diffMeta.label : 'Easy';
+    var baseHeader = state.mode === 'daily'
       ? 'ClueClinic — Case #' + state.caseNumber + ' (' + state.dateKey + ')'
       : 'ClueClinic — Practice Case';
+    var header = baseHeader + ' · ' + diffLabel;
 
     var resultLine = state.status === 'won'
       ? 'Solved in ' + state.guesses.length + '/' + MAX_GUESSES

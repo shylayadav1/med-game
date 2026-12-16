@@ -1,11 +1,36 @@
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    var medMod = null;
+    var hardMod = null;
+    try {
+      medMod = require('./conditions-medium.js');
+    } catch (err) {
+      if (!err || err.code !== 'MODULE_NOT_FOUND') {
+        throw err;
+      }
+    }
+    try {
+      hardMod = require('./conditions-hard.js');
+    } catch (err) {
+      if (!err || err.code !== 'MODULE_NOT_FOUND') {
+        throw err;
+      }
+    }
+    module.exports = factory(
+      medMod && Array.isArray(medMod.MEDIUM_CONDITIONS) ? medMod.MEDIUM_CONDITIONS : [],
+      hardMod && Array.isArray(hardMod.HARD_CONDITIONS) ? hardMod.HARD_CONDITIONS : []
+    );
   } else {
     root.ClueClinic = root.ClueClinic || {};
-    Object.assign(root.ClueClinic, factory());
+    Object.assign(
+      root.ClueClinic,
+      factory(
+        root.ClueClinic.MEDIUM_CONDITIONS,
+        root.ClueClinic.HARD_CONDITIONS
+      )
+    );
   }
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (mediumBank, hardBank) {
   'use strict';
 
   var BODY_SYSTEMS = [
@@ -60,7 +85,23 @@
     'Nosebleed',
     'Chest Tightness',
     'Chills',
-    'Light Sensitivity'
+    'Light Sensitivity',
+    'Chest Pain',
+    'Night Sweats',
+    'Weight Loss',
+    'Jaundice',
+    'Swollen Lymph Nodes',
+    'Blurred Vision',
+    'Vision Loss',
+    'Hearing Loss',
+    'Numbness / Tingling',
+    'Muscle Weakness',
+    'Palpitations',
+    'Bruising / Bleeding',
+    'Tremor',
+    'Confusion',
+    'Back Pain',
+    'Difficulty Swallowing'
   ];
 
   var CONDITIONS = [
@@ -813,15 +854,89 @@
     }
   ];
 
-  function validateDataset(conditions) {
+  for (var easyIdx = 0; easyIdx < CONDITIONS.length; easyIdx++) {
+    CONDITIONS[easyIdx].difficulty = 'easy';
+  }
+
+  var DIFFICULTY_LEVELS = [
+    {
+      id: 'easy',
+      label: 'Easy',
+      audience: 'Younger Students',
+      shortDescription: 'For younger students — everyday conditions & plain-English clues'
+    },
+    {
+      id: 'medium',
+      label: 'Medium',
+      audience: 'High School & College',
+      shortDescription: 'For high school & college students — deeper biology & clinical signs'
+    },
+    {
+      id: 'hard',
+      label: 'Hard',
+      audience: 'Medical Students',
+      shortDescription: 'For medical students — board-style vignettes, labs & pathophysiology'
+    }
+  ];
+
+  var DIFFICULTIES = ['easy', 'medium', 'hard'];
+
+  var EASY_CONDITIONS = CONDITIONS;
+  var MEDIUM_CONDITIONS = Array.isArray(mediumBank) ? mediumBank : [];
+  var HARD_CONDITIONS = Array.isArray(hardBank) ? hardBank : [];
+  var ALL_CONDITIONS = EASY_CONDITIONS.concat(MEDIUM_CONDITIONS, HARD_CONDITIONS);
+
+  var CONDITIONS_BY_DIFFICULTY = {
+    easy: EASY_CONDITIONS,
+    medium: MEDIUM_CONDITIONS,
+    hard: HARD_CONDITIONS
+  };
+
+  function normalizeDifficulty(difficulty) {
+    if (typeof difficulty === 'string') {
+      var norm = difficulty.trim().toLowerCase();
+      if (norm === 'easy' || norm === 'medium' || norm === 'hard') {
+        return norm;
+      }
+    }
+    return 'easy';
+  }
+
+  function getConditionsForDifficulty(difficulty) {
+    var diff = normalizeDifficulty(difficulty);
+    return CONDITIONS_BY_DIFFICULTY[diff] || EASY_CONDITIONS;
+  }
+
+  function getDifficultyMeta(difficulty) {
+    var diff = normalizeDifficulty(difficulty);
+    for (var i = 0; i < DIFFICULTY_LEVELS.length; i++) {
+      if (DIFFICULTY_LEVELS[i].id === diff) {
+        return DIFFICULTY_LEVELS[i];
+      }
+    }
+    return DIFFICULTY_LEVELS[0];
+  }
+
+  function validateDataset(conditions, options) {
     if (conditions === undefined) {
       conditions = CONDITIONS;
     }
 
+    var opts = (options && typeof options === 'object') ? options : {};
+    var minLength = (typeof opts.minLength === 'number') ? opts.minLength : 36;
+    var expectedDifficulty = (typeof opts.expectedDifficulty === 'string' && opts.expectedDifficulty.trim())
+      ? opts.expectedDifficulty.trim().toLowerCase()
+      : null;
+    var checkParenthetical = Boolean(
+      opts.checkParenthetical === true ||
+      expectedDifficulty === 'medium' ||
+      expectedDifficulty === 'hard'
+    );
+
     var errors = [];
 
-    if (!Array.isArray(conditions) || conditions.length < 36) {
-      errors.push('Dataset must be an array of at least 36 conditions (got ' + (Array.isArray(conditions) ? conditions.length : typeof conditions) + ').');
+    if (!Array.isArray(conditions) || conditions.length < minLength) {
+      errors.push('Dataset must be an array of at least ' + minLength + ' conditions (got ' + (Array.isArray(conditions) ? conditions.length : typeof conditions) + ').');
       if (!Array.isArray(conditions)) {
         return { valid: false, errors: errors };
       }
@@ -858,6 +973,15 @@
         } else {
           seenNames[normName] = true;
         }
+      }
+
+      // difficulty validation
+      if (expectedDifficulty) {
+        if (c.difficulty !== expectedDifficulty) {
+          errors.push('Condition ' + label + ' has invalid difficulty "' + c.difficulty + '" (expected "' + expectedDifficulty + '").');
+        }
+      } else if (c.difficulty !== undefined && DIFFICULTIES.indexOf(c.difficulty) === -1) {
+        errors.push('Condition ' + label + ' has invalid difficulty: ' + c.difficulty);
       }
 
       // bodySystem & causeType
@@ -925,6 +1049,8 @@
       if (typeof c.name === 'string' && c.name.trim()) {
         var fullNameLower = c.name.trim().toLowerCase();
         var baseNameLower = c.name.split('(')[0].trim().toLowerCase();
+        var parenMatch = checkParenthetical ? c.name.match(/\(([^)]+)\)/) : null;
+        var parenLower = (parenMatch && parenMatch[1]) ? parenMatch[1].trim().toLowerCase() : '';
         var textsToCheck = [];
         if (typeof c.patientContext === 'string') {
           textsToCheck.push({ field: 'patientContext', text: c.patientContext.toLowerCase() });
@@ -944,6 +1070,95 @@
           } else if (baseNameLower && baseNameLower !== fullNameLower && item.text.indexOf(baseNameLower) !== -1) {
             errors.push('Condition ' + label + ' self-spoils base name "' + baseNameLower + '" in ' + item.field + '.');
           }
+          if (parenLower && item.text.indexOf(parenLower) !== -1) {
+            errors.push('Condition ' + label + ' self-spoils parenthetical alias "' + parenLower + '" in ' + item.field + '.');
+          }
+        }
+      }
+    }
+
+    return {
+      valid: errors.length === 0,
+      errors: errors
+    };
+  }
+
+  function validateDifficultyBanks() {
+    var errors = [];
+
+    if (EASY_CONDITIONS.length !== 36) {
+      errors.push('Easy condition bank must contain exactly 36 conditions (got ' + EASY_CONDITIONS.length + ').');
+    }
+    if (MEDIUM_CONDITIONS.length <= 36) {
+      errors.push('Medium condition bank must contain more than 36 conditions (got ' + MEDIUM_CONDITIONS.length + ').');
+    }
+    if (HARD_CONDITIONS.length <= MEDIUM_CONDITIONS.length) {
+      errors.push('Hard condition bank must contain more conditions than Medium (' + HARD_CONDITIONS.length + ' <= ' + MEDIUM_CONDITIONS.length + ').');
+    }
+
+    var tiers = [
+      { id: 'easy', list: EASY_CONDITIONS, minLength: 36 },
+      { id: 'medium', list: MEDIUM_CONDITIONS, minLength: 37 },
+      { id: 'hard', list: HARD_CONDITIONS, minLength: Math.max(38, MEDIUM_CONDITIONS.length + 1) }
+    ];
+
+    var crossTierIds = Object.create(null);
+    var crossTierNames = Object.create(null);
+
+    for (var ti = 0; ti < tiers.length; ti++) {
+      var tier = tiers[ti];
+      var res = validateDataset(tier.list, {
+        minLength: tier.minLength,
+        expectedDifficulty: tier.id
+      });
+      if (!res.valid) {
+        for (var ei = 0; ei < res.errors.length; ei++) {
+          errors.push('[' + tier.id + '] ' + res.errors[ei]);
+        }
+      }
+
+      var usedSystems = Object.create(null);
+      var usedCauses = Object.create(null);
+
+      for (var ci = 0; ci < tier.list.length; ci++) {
+        var cond = tier.list[ci];
+        if (!cond || typeof cond !== 'object') {
+          continue;
+        }
+        if (cond.bodySystem) {
+          usedSystems[cond.bodySystem] = true;
+        }
+        if (cond.causeType) {
+          usedCauses[cond.causeType] = true;
+        }
+
+        if (typeof cond.id === 'string' && cond.id) {
+          if (crossTierIds[cond.id] && crossTierIds[cond.id] !== tier.id) {
+            errors.push('Duplicate condition id across tiers: "' + cond.id + '" in "' + crossTierIds[cond.id] + '" and "' + tier.id + '".');
+          } else if (!crossTierIds[cond.id]) {
+            crossTierIds[cond.id] = tier.id;
+          }
+        }
+
+        if (typeof cond.name === 'string' && cond.name.trim()) {
+          var normName = cond.name.trim().toLowerCase();
+          if (crossTierNames[normName] && crossTierNames[normName] !== tier.id) {
+            errors.push('Duplicate condition name across tiers: "' + normName + '" in "' + crossTierNames[normName] + '" and "' + tier.id + '".');
+          } else if (!crossTierNames[normName]) {
+            crossTierNames[normName] = tier.id;
+          }
+        }
+      }
+
+      for (var si = 0; si < BODY_SYSTEMS.length; si++) {
+        if (!usedSystems[BODY_SYSTEMS[si]]) {
+          errors.push('[' + tier.id + '] Missing coverage for bodySystem: ' + BODY_SYSTEMS[si]);
+        }
+      }
+
+      for (var cti = 0; cti < CAUSE_TYPES.length; cti++) {
+        if (!usedCauses[CAUSE_TYPES[cti]]) {
+          errors.push('[' + tier.id + '] Missing coverage for causeType: ' + CAUSE_TYPES[cti]);
         }
       }
     }
@@ -958,7 +1173,18 @@
     BODY_SYSTEMS: BODY_SYSTEMS,
     CAUSE_TYPES: CAUSE_TYPES,
     SYMPTOM_TAGS: SYMPTOM_TAGS,
+    DIFFICULTY_LEVELS: DIFFICULTY_LEVELS,
+    DIFFICULTIES: DIFFICULTIES,
     CONDITIONS: CONDITIONS,
-    validateDataset: validateDataset
+    EASY_CONDITIONS: EASY_CONDITIONS,
+    MEDIUM_CONDITIONS: MEDIUM_CONDITIONS,
+    HARD_CONDITIONS: HARD_CONDITIONS,
+    ALL_CONDITIONS: ALL_CONDITIONS,
+    CONDITIONS_BY_DIFFICULTY: CONDITIONS_BY_DIFFICULTY,
+    normalizeDifficulty: normalizeDifficulty,
+    getConditionsForDifficulty: getConditionsForDifficulty,
+    getDifficultyMeta: getDifficultyMeta,
+    validateDataset: validateDataset,
+    validateDifficultyBanks: validateDifficultyBanks
   };
 });

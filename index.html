@@ -3,8 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ClueClinic — Junior Medical Detective</title>
+  <title>ClueClinic — Daily Symptom Mystery</title>
   <link rel="stylesheet" href="styles/main.css">
+  <script src="src/data/conditions-medium.js" defer></script>
+  <script src="src/data/conditions-hard.js" defer></script>
   <script src="src/data/conditions.js" defer></script>
   <script src="src/engine/daily.js" defer></script>
   <script src="src/engine/game.js" defer></script>
@@ -28,7 +30,7 @@
         </span>
         <div class="brand-text">
           <h1 class="brand-title">ClueClinic</h1>
-          <p class="brand-subtitle">Junior Medical Detective · Daily Case</p>
+          <p class="brand-subtitle">Symptom Mystery · 3 Difficulty Levels</p>
         </div>
       </div>
 
@@ -47,10 +49,51 @@
   </header>
 
   <main class="page-main">
+    <section class="difficulty-bar" id="difficulty-bar" data-testid="difficulty-selector" aria-label="Difficulty Level">
+      <button
+        type="button"
+        class="difficulty-btn is-easy is-active"
+        id="difficulty-btn-easy"
+        data-difficulty="easy"
+        data-testid="difficulty-easy"
+        aria-pressed="true"
+      >
+        <span class="difficulty-btn-label">Easy</span>
+        <span class="difficulty-btn-audience">Younger Students</span>
+      </button>
+      <button
+        type="button"
+        class="difficulty-btn is-medium"
+        id="difficulty-btn-medium"
+        data-difficulty="medium"
+        data-testid="difficulty-medium"
+        aria-pressed="false"
+      >
+        <span class="difficulty-btn-label">Medium</span>
+        <span class="difficulty-btn-audience">High School &amp; College</span>
+      </button>
+      <button
+        type="button"
+        class="difficulty-btn is-hard"
+        id="difficulty-btn-hard"
+        data-difficulty="hard"
+        data-testid="difficulty-hard"
+        aria-pressed="false"
+      >
+        <span class="difficulty-btn-label">Hard</span>
+        <span class="difficulty-btn-audience">Medical Students</span>
+      </button>
+    </section>
+
     <div class="case-bar">
-      <div class="case-meta" id="case-header" data-testid="case-header">Loading case...</div>
-      <div class="guess-pips" id="guess-pips" aria-hidden="true"></div>
-      <div class="guesses-counter" id="guesses-counter" data-testid="guesses-counter">Guesses: 0 / 6</div>
+      <div class="case-bar-primary">
+        <div class="case-meta" id="case-header" data-testid="case-header">Loading case...</div>
+        <span class="difficulty-badge is-easy" id="difficulty-badge" data-testid="difficulty-badge">Easy · Younger Students</span>
+      </div>
+      <div class="case-bar-progress">
+        <div class="guess-pips" id="guess-pips" aria-hidden="true"></div>
+        <div class="guesses-counter" id="guesses-counter" data-testid="guesses-counter">Guesses: 0 / 6</div>
+      </div>
     </div>
 
     <div class="status-banner" id="status-banner" role="status" aria-live="polite" hidden></div>
@@ -177,9 +220,12 @@
       </div>
       <div class="modal-body">
         <p class="modal-intro">
-          Put on your junior detective badge! Read the patient check-in note and clinic clues to solve the diagnosis in <strong>6 guesses or fewer</strong>.
+          Put on your detective badge! Read the patient check-in note and clinic clues to solve the diagnosis in <strong>6 guesses or fewer</strong>.
         </p>
         <ol class="howto-steps">
+          <li>
+            <strong>Choose your difficulty level:</strong> Switch anytime between <strong>Easy</strong> (Younger Students), <strong>Medium</strong> (High School &amp; College), and <strong>Hard</strong> (Medical Students). Each difficulty level has its own condition bank, daily case, and independent saved stats &amp; streaks.
+          </li>
           <li>
             <strong>Examine the clues:</strong> You begin with the Patient Check-In Note and Clue 1. Each wrong guess—or clicking <em>Unlock Next Clue</em>—reveals the next clue (up to 5 clues).
           </li>
@@ -193,7 +239,7 @@
             You will also see any <strong>Shared symptoms</strong> to help rule conditions in or out.
           </li>
           <li>
-            <strong>Explore &amp; practice:</strong> Need ideas? Open <em>Explore conditions by body system</em> under the diagnosis box, or play extra cases anytime using <em>Practice</em>.
+            <strong>Explore &amp; practice:</strong> Need ideas? Open <em>Explore conditions by body system</em> under the diagnosis box, or play extra cases anytime using <em>Practice</em> in your current difficulty.
           </li>
         </ol>
       </div>
@@ -206,7 +252,38 @@
         <h2 class="modal-title" id="stats-title">Your Clinic Stats</h2>
         <button type="button" class="modal-close-btn" data-close-modal="stats-modal" aria-label="Close Stats">×</button>
       </div>
-      <div class="modal-body" id="stats-modal-body"></div>
+      <div class="modal-body">
+        <div class="stats-tabs" id="stats-tabs" role="tablist" aria-label="Stats by difficulty">
+          <button
+            type="button"
+            class="stats-tab is-easy is-active"
+            id="stats-tab-easy"
+            role="tab"
+            aria-selected="true"
+            data-difficulty="easy"
+            data-testid="stats-tab-easy"
+          >Easy</button>
+          <button
+            type="button"
+            class="stats-tab is-medium"
+            id="stats-tab-medium"
+            role="tab"
+            aria-selected="false"
+            data-difficulty="medium"
+            data-testid="stats-tab-medium"
+          >Medium</button>
+          <button
+            type="button"
+            class="stats-tab is-hard"
+            id="stats-tab-hard"
+            role="tab"
+            aria-selected="false"
+            data-difficulty="hard"
+            data-testid="stats-tab-hard"
+          >Hard</button>
+        </div>
+        <div id="stats-modal-body"></div>
+      </div>
     </div>
   </div>
 </body>

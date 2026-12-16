@@ -11,6 +11,64 @@
   var DEFAULT_CONDITIONS = (deps && Array.isArray(deps.CONDITIONS)) ? deps.CONDITIONS : [];
   var EPOCH_DATE = '2026-01-01';
   var MS_PER_DAY = 86400000;
+  var DAILY_SEEDS = {
+    easy: 20260101,
+    medium: 20260202,
+    hard: 20260303
+  };
+
+  function normalizeDifficulty(difficulty) {
+    if (deps && typeof deps.normalizeDifficulty === 'function') {
+      return deps.normalizeDifficulty(difficulty);
+    }
+    if (typeof difficulty === 'string') {
+      var d = difficulty.trim().toLowerCase();
+      if (d === 'medium' || d === 'hard' || d === 'easy') {
+        return d;
+      }
+    }
+    return 'easy';
+  }
+
+  function getConditionsForDifficulty(difficulty) {
+    var diff = normalizeDifficulty(difficulty);
+    if (deps && typeof deps.getConditionsForDifficulty === 'function') {
+      return deps.getConditionsForDifficulty(diff);
+    }
+    if (deps && deps.CONDITIONS_BY_DIFFICULTY && Array.isArray(deps.CONDITIONS_BY_DIFFICULTY[diff])) {
+      return deps.CONDITIONS_BY_DIFFICULTY[diff];
+    }
+    return DEFAULT_CONDITIONS;
+  }
+
+  function getAllConditions() {
+    if (deps && Array.isArray(deps.ALL_CONDITIONS)) {
+      return deps.ALL_CONDITIONS;
+    }
+    return DEFAULT_CONDITIONS;
+  }
+
+  function resolveDifficultyAndList(conditionsOrDifficulty, maybeDifficulty) {
+    var diff;
+    if (maybeDifficulty !== undefined) {
+      diff = normalizeDifficulty(maybeDifficulty);
+    } else if (Array.isArray(conditionsOrDifficulty)) {
+      diff = normalizeDifficulty(
+        conditionsOrDifficulty[0] && conditionsOrDifficulty[0].difficulty
+      );
+    } else {
+      diff = normalizeDifficulty(conditionsOrDifficulty);
+    }
+
+    var list = Array.isArray(conditionsOrDifficulty)
+      ? conditionsOrDifficulty
+      : getConditionsForDifficulty(diff);
+
+    return {
+      diff: diff,
+      list: list
+    };
+  }
 
   function pad2(n) {
     return n < 10 ? '0' + n : String(n);
@@ -69,8 +127,10 @@
     };
   }
 
-  function getDailyScheduleOrder(conditions) {
-    var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
+  function getDailyScheduleOrder(conditionsOrDifficulty, maybeDifficulty) {
+    var resolved = resolveDifficultyAndList(conditionsOrDifficulty, maybeDifficulty);
+    var diff = resolved.diff;
+    var list = resolved.list;
     if (list.length === 0) {
       return [];
     }
@@ -82,7 +142,8 @@
       }
     }
 
-    var rand = createMulberry32(20260101);
+    var seed = DAILY_SEEDS[diff] || DAILY_SEEDS.easy;
+    var rand = createMulberry32(seed);
     for (var j = ids.length - 1; j > 0; j--) {
       var k = Math.floor(rand() * (j + 1));
       var tmp = ids[j];
@@ -93,10 +154,17 @@
     return ids;
   }
 
-  function getCaseById(id, conditions) {
-    var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
+  function getCaseById(id, conditionsOrDifficulty) {
     if (typeof id !== 'string' || !id) {
       return null;
+    }
+    var list;
+    if (Array.isArray(conditionsOrDifficulty)) {
+      list = conditionsOrDifficulty;
+    } else if (typeof conditionsOrDifficulty === 'string' && conditionsOrDifficulty.trim()) {
+      list = getConditionsForDifficulty(conditionsOrDifficulty);
+    } else {
+      list = getAllConditions();
     }
     for (var i = 0; i < list.length; i++) {
       if (list[i] && list[i].id === id) {
@@ -106,8 +174,10 @@
     return null;
   }
 
-  function getDailyCase(dateKey, conditions) {
-    var list = Array.isArray(conditions) ? conditions : DEFAULT_CONDITIONS;
+  function getDailyCase(dateKey, conditionsOrDifficulty, maybeDifficulty) {
+    var resolved = resolveDifficultyAndList(conditionsOrDifficulty, maybeDifficulty);
+    var diff = resolved.diff;
+    var list = resolved.list;
     var resolvedDateKey = (parseDateKey(dateKey) !== null) ? dateKey : formatLocalDate();
     var dayIndex = getDayIndex(resolvedDateKey);
     var caseNumber = Math.max(1, dayIndex + 1);
@@ -116,24 +186,35 @@
       return {
         caseNumber: caseNumber,
         dateKey: resolvedDateKey,
+        difficulty: diff,
         condition: null
       };
     }
 
-    var order = getDailyScheduleOrder(list);
+    var order = getDailyScheduleOrder(list, diff);
     var len = order.length;
+    if (len === 0) {
+      return {
+        caseNumber: caseNumber,
+        dateKey: resolvedDateKey,
+        difficulty: diff,
+        condition: null
+      };
+    }
     var scheduleIndex = ((dayIndex % len) + len) % len;
     var condition = getCaseById(order[scheduleIndex], list);
 
     return {
       caseNumber: caseNumber,
       dateKey: resolvedDateKey,
+      difficulty: diff,
       condition: condition
     };
   }
 
   return {
     EPOCH_DATE: EPOCH_DATE,
+    DAILY_SEEDS: DAILY_SEEDS,
     formatLocalDate: formatLocalDate,
     parseDateKey: parseDateKey,
     getDayIndex: getDayIndex,

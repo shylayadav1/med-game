@@ -7,16 +7,20 @@ const os = require('node:os');
 const path = require('node:path');
 const url = require('node:url');
 
-const { CONDITIONS } = require('../src/data/conditions.js');
+const {
+  CONDITIONS,
+  MEDIUM_CONDITIONS,
+  HARD_CONDITIONS
+} = require('../src/data/conditions.js');
 const { formatLocalDate, getDailyCase, getCaseById } = require('../src/engine/daily.js');
 
 const CHROME_MAC_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const INDEX_FILE_URL = url.pathToFileURL(path.resolve(__dirname, '..', 'index.html')).href;
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR || path.join(os.tmpdir(), 'clueclinic-screenshots');
 
-function pickWrongCondition(targetId, excludeIds = []) {
+function pickWrongCondition(targetId, excludeIds = [], bank = CONDITIONS) {
   const excluded = new Set([targetId, ...excludeIds]);
-  const candidate = CONDITIONS.find((c) => !excluded.has(c.id));
+  const candidate = bank.find((c) => !excluded.has(c.id));
   assert.ok(candidate, 'Expected at least one non-target condition');
   return candidate;
 }
@@ -542,6 +546,17 @@ async function runDesktopFlow(driver) {
   await page.goto(INDEX_FILE_URL);
   await page.waitForSelector('[data-testid="case-header"]');
 
+  // Difficulty selector visible and clearly labeled for target audiences
+  assert.equal(await page.isVisible('[data-testid="difficulty-selector"]'), true);
+  assert.ok((await page.textContent('[data-testid="difficulty-easy"]')).includes('Easy'));
+  assert.ok((await page.textContent('[data-testid="difficulty-easy"]')).includes('Younger Students'));
+  assert.ok((await page.textContent('[data-testid="difficulty-medium"]')).includes('Medium'));
+  assert.ok((await page.textContent('[data-testid="difficulty-medium"]')).includes('High School & College'));
+  assert.ok((await page.textContent('[data-testid="difficulty-hard"]')).includes('Hard'));
+  assert.ok((await page.textContent('[data-testid="difficulty-hard"]')).includes('Medical Students'));
+  assert.equal(await page.getAttribute('[data-testid="difficulty-easy"]', 'aria-pressed'), 'true');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Easy · Younger Students');
+
   const headerText = await page.textContent('[data-testid="case-header"]');
   assert.ok(headerText.includes(`Case #${daily.caseNumber}`), `Unexpected case header: ${headerText}`);
   assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 0 / 6');
@@ -631,29 +646,161 @@ async function runDesktopFlow(driver) {
   await page.click('#stats-modal [data-close-modal="stats-modal"]');
   await page.waitForHidden('#stats-modal');
 
-  // 8. Practice mode & Today's Case round-trip
+  // 8. Practice mode & Today's Case round-trip + Practice difficulty switching
   await page.click('[data-testid="practice-btn"]');
   assert.equal(await page.textContent('[data-testid="case-header"]'), 'Practice Case');
   assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 0 / 6');
   assert.equal((await page.textContent('[data-testid="practice-btn"]')).trim(), "Today's Case");
 
+  const medDaily = getDailyCase(todayKey, 'medium');
+  const hardDaily = getDailyCase(todayKey, 'hard');
+  const medWrong1 = pickWrongCondition(medDaily.condition.id, [], MEDIUM_CONDITIONS);
+  const hardWrong1 = pickWrongCondition(hardDaily.condition.id, [], HARD_CONDITIONS);
+
+  // Switch to Medium in Practice mode: header stays 'Practice Case', badge & Condition Guide update
+  await page.click('[data-testid="difficulty-medium"]');
+  assert.equal(await page.textContent('[data-testid="case-header"]'), 'Practice Case');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Medium · High School & College');
+  await page.click('[data-testid="browse-toggle-btn"]');
+  await page.waitForVisible('#browse-drawer');
+  const medPracticeDrawer = await page.textContent('#browse-drawer');
+  assert.ok(medPracticeDrawer.includes(medDaily.condition.name), 'Medium Condition Guide must include Medium conditions');
+  assert.equal(medPracticeDrawer.includes('Common Cold'), false, 'Medium Condition Guide must not include Easy conditions');
+
+  // Make a guess in Medium Practice mode (must NOT modify Daily stats)
+  await page.clickButtonByText('#browse-drawer button.condition-chip', medWrong1.name);
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 1 / 6');
+
+  // Switch to Hard in Practice mode: header stays 'Practice Case', badge & Condition Guide update
+  await page.click('[data-testid="difficulty-hard"]');
+  assert.equal(await page.textContent('[data-testid="case-header"]'), 'Practice Case');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Hard · Medical Students');
+  await page.click('[data-testid="browse-toggle-btn"]');
+  await page.waitForVisible('#browse-drawer');
+  const hardPracticeDrawer = await page.textContent('#browse-drawer');
+  assert.ok(hardPracticeDrawer.includes(hardDaily.condition.name), 'Hard Condition Guide must include Hard conditions');
+  assert.equal(hardPracticeDrawer.includes(medDaily.condition.name), false, 'Hard Condition Guide must not include Medium conditions');
+  await page.click('[data-testid="browse-toggle-btn"]');
+
+  // Return to Easy and Today's Case
+  await page.click('[data-testid="difficulty-easy"]');
   await page.click('[data-testid="practice-btn"]');
   assert.ok((await page.textContent('[data-testid="case-header"]')).includes(`Case #${daily.caseNumber}`));
   await page.waitForVisible('[data-testid="outcome-panel"]');
 
-  // 9. Query param ?date=2026-01-01
+  // 9. Daily mode difficulty switching: independent daily puzzles, progress, and stats
+  await page.click('[data-testid="difficulty-medium"]');
+  assert.equal(await page.getAttribute('[data-testid="difficulty-medium"]', 'aria-pressed'), 'true');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Medium · High School & College');
+  assert.ok((await page.textContent('[data-testid="case-header"]')).includes(`Case #${medDaily.caseNumber}`));
+  assert.equal((await page.textContent('[data-testid="patient-context"]')).trim(), medDaily.condition.patientContext.trim());
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 0 / 6');
+
+  // Make 1 wrong guess in Medium Daily
+  await page.fill('[data-testid="guess-input"]', medWrong1.name);
+  const medWrongOptSel = `[data-testid="autocomplete-list"] [data-condition-id="${medWrong1.id}"]`;
+  await page.waitForVisible(medWrongOptSel);
+  await page.click(medWrongOptSel);
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 1 / 6');
+  assert.ok((await page.getAttribute('[data-testid="clue-item-2"]', 'class')).includes('is-revealed'));
+
+  // Switch to Hard Daily -> independent puzzle at 0/6 guesses
+  await page.click('[data-testid="difficulty-hard"]');
+  assert.equal(await page.getAttribute('[data-testid="difficulty-hard"]', 'aria-pressed'), 'true');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Hard · Medical Students');
+  assert.equal((await page.textContent('[data-testid="patient-context"]')).trim(), hardDaily.condition.patientContext.trim());
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 0 / 6');
+  assert.ok((await page.getAttribute('[data-testid="clue-item-2"]', 'class')).includes('is-locked'));
+
+  // Make 1 wrong guess in Hard Daily (leave Hard in-progress to verify stats isolation & reload persistence)
+  await page.fill('[data-testid="guess-input"]', hardWrong1.name);
+  const hardWrongOptSel = `[data-testid="autocomplete-list"] [data-condition-id="${hardWrong1.id}"]`;
+  await page.waitForVisible(hardWrongOptSel);
+  await page.click(hardWrongOptSel);
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 1 / 6');
+
+  // Switch back to Medium Daily -> preserved 1/6 progress, now solve Medium Daily in 2/6
+  await page.click('[data-testid="difficulty-medium"]');
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 1 / 6');
+  assert.ok((await page.textContent('[data-testid="guess-history"]')).includes(medWrong1.name));
+
+  await page.fill('[data-testid="guess-input"]', medDaily.condition.name);
+  const medTargetOptSel = `[data-testid="autocomplete-list"] [data-condition-id="${medDaily.condition.id}"]`;
+  await page.waitForVisible(medTargetOptSel);
+  await page.click(medTargetOptSel);
+  await page.waitForVisible('[data-testid="outcome-panel"]');
+  assert.ok((await page.textContent('[data-testid="outcome-panel"]')).includes(`Solved in 2/6: ${medDaily.condition.name}`));
+  await assertNoHorizontalOverflow(page, 'desktop-medium-outcome');
+
+  // Reload page -> restores Medium preference, Medium solved state, Hard 1/6 state, and independent stats tabs
+  await page.goto(INDEX_FILE_URL);
+  await page.waitForSelector('[data-testid="outcome-panel"]');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Medium · High School & College');
+  assert.ok((await page.textContent('[data-testid="outcome-panel"]')).includes(`Solved in 2/6: ${medDaily.condition.name}`));
+
+  await page.click('[data-testid="stats-btn"]');
+  await page.waitForVisible('#stats-modal');
+  assert.equal(await page.getAttribute('[data-testid="stats-tab-medium"]', 'aria-selected'), 'true');
+  const medStatsText = await page.textContent('#stats-modal-body');
+  assert.ok(medStatsText.includes('1Cases Played'));
+  assert.ok(medStatsText.includes('100%Win %'));
+  assert.ok(medStatsText.includes('Medium (High School & College)'));
+
+  await page.click('[data-testid="stats-tab-easy"]');
+  assert.equal(await page.getAttribute('[data-testid="stats-tab-easy"]', 'aria-selected'), 'true');
+  const easyStatsText = await page.textContent('#stats-modal-body');
+  assert.ok(easyStatsText.includes('1Cases Played'));
+  assert.ok(easyStatsText.includes('100%Win %'));
+  assert.ok(easyStatsText.includes('Easy (Younger Students)'));
+
+  await page.click('[data-testid="stats-tab-hard"]');
+  assert.equal(await page.getAttribute('[data-testid="stats-tab-hard"]', 'aria-selected'), 'true');
+  const hardStatsText = await page.textContent('#stats-modal-body');
+  assert.equal(hardStatsText.includes('100%'), false, `Hard stats must not show 100%: ${hardStatsText}`);
+  assert.ok(hardStatsText.includes('0Cases Played'), `Expected Hard stats 0 Cases Played, got: ${hardStatsText}`);
+  assert.ok(hardStatsText.includes('0%Win %'), `Expected Hard stats 0% Win %, got: ${hardStatsText}`);
+  assert.ok(hardStatsText.includes('Hard (Medical Students)'));
+
+  await page.click('#stats-modal [data-close-modal="stats-modal"]');
+  await page.waitForHidden('#stats-modal');
+
+  // Verify Hard in-progress round persisted across reload
+  await page.click('[data-testid="difficulty-hard"]');
+  assert.equal(await page.textContent('[data-testid="guesses-counter"]'), 'Guesses: 1 / 6');
+  assert.ok((await page.textContent('[data-testid="guess-history"]')).includes(hardWrong1.name));
+
+  // Switch persisted preference back to Medium before URL param non-overwrite checks
+  await page.click('[data-testid="difficulty-medium"]');
+  const savedPrefBeforeUrl = await page.evaluate(() => localStorage.getItem('clueclinic_difficulty_v1'));
+  assert.equal(savedPrefBeforeUrl, 'medium');
+
+  // 10. Query param ?difficulty=easy loads Easy without overwriting persisted preference
+  await page.goto(`${INDEX_FILE_URL}?difficulty=easy`);
+  await page.waitForSelector('[data-testid="case-header"]');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Easy · Younger Students');
+  assert.equal(await page.evaluate(() => localStorage.getItem('clueclinic_difficulty_v1')), 'medium');
+
+  // 11. Query param ?date=2026-01-01
   await page.goto(`${INDEX_FILE_URL}?date=2026-01-01`);
   await page.waitForSelector('[data-testid="case-header"]');
   const dateHeader = await page.textContent('[data-testid="case-header"]');
   assert.ok(dateHeader.includes('Case #1'), `Expected Case #1 for ?date=2026-01-01, got: ${dateHeader}`);
   assert.ok(dateHeader.includes('Jan 1, 2026'));
 
-  // 10. Query param ?case=asthma
+  // 12. Query param ?case=asthma and ?case=<hard-id> without overwriting persisted preference
   const asthma = getCaseById('asthma', CONDITIONS);
   await page.goto(`${INDEX_FILE_URL}?case=asthma`);
   await page.waitForSelector('[data-testid="case-header"]');
   assert.equal(await page.textContent('[data-testid="case-header"]'), 'Practice Case');
   assert.equal((await page.textContent('[data-testid="patient-context"]')).trim(), asthma.patientContext.trim());
+
+  const hardSample = HARD_CONDITIONS[0];
+  await page.goto(`${INDEX_FILE_URL}?case=${hardSample.id}`);
+  await page.waitForSelector('[data-testid="case-header"]');
+  assert.equal(await page.textContent('[data-testid="case-header"]'), 'Practice Case');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Hard · Medical Students');
+  assert.equal((await page.textContent('[data-testid="patient-context"]')).trim(), hardSample.patientContext.trim());
+  assert.equal(await page.evaluate(() => localStorage.getItem('clueclinic_difficulty_v1')), 'medium');
 
   await page.close();
   return { desktopInitialPath, desktopOutcomePath };
@@ -696,6 +843,22 @@ async function runMobileFlow(driver) {
   await assertNoHorizontalOverflow(page, 'mobile-outcome');
   const mobileOutcomePath = path.join(SCREENSHOT_DIR, 'mobile-outcome.png');
   await page.screenshot(mobileOutcomePath);
+
+  // Switch difficulty levels & open Stats tabs on mobile with zero overflow
+  assert.equal(await page.isVisible('[data-testid="difficulty-selector"]'), true);
+  await page.click('[data-testid="difficulty-medium"]');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Medium · High School & College');
+  await assertNoHorizontalOverflow(page, 'mobile-medium');
+
+  await page.click('[data-testid="difficulty-hard"]');
+  assert.equal((await page.textContent('[data-testid="difficulty-badge"]')).trim(), 'Hard · Medical Students');
+  await assertNoHorizontalOverflow(page, 'mobile-hard');
+
+  await page.click('[data-testid="stats-btn"]');
+  await page.waitForVisible('#stats-modal');
+  await assertNoHorizontalOverflow(page, 'mobile-stats');
+  await page.click('#stats-modal [data-close-modal="stats-modal"]');
+  await page.waitForHidden('#stats-modal');
 
   await page.close();
   return { mobileInitialPath, mobileOutcomePath };

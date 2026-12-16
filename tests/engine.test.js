@@ -3,9 +3,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { CONDITIONS } = require('../src/data/conditions.js');
+const {
+  CONDITIONS,
+  EASY_CONDITIONS,
+  MEDIUM_CONDITIONS,
+  HARD_CONDITIONS
+} = require('../src/data/conditions.js');
 const {
   EPOCH_DATE,
+  DAILY_SEEDS,
   formatLocalDate,
   parseDateKey,
   getDayIndex,
@@ -30,7 +36,10 @@ const {
   loadDailyRound,
   saveDailyRound,
   loadStats,
-  saveStats
+  saveStats,
+  loadAllStats,
+  loadDifficultyPreference,
+  saveDifficultyPreference
 } = require('../src/ui/storage.js');
 
 // ------------------------
@@ -376,6 +385,242 @@ test('storage.js isolates daily rounds by dateKey, blocks practice mode saves, a
     const savedStats = saveStats({ played: 4, won: 3, currentStreak: 2, maxStreak: 3, distribution: [1, 1, 1, 0, 0, 0], lastCompletedDate: '2026-12-16' });
     assert.equal(savedStats.played, 4);
     assert.equal(loadStats().won, 3);
+  } finally {
+    delete global.localStorage;
+  }
+});
+
+// ------------------------
+// Multi-difficulty tests
+// ------------------------
+test('daily.js produces independent deterministic schedules across Easy, Medium, and Hard', () => {
+  assert.equal(DAILY_SEEDS.easy, 20260101);
+  assert.notEqual(DAILY_SEEDS.medium, DAILY_SEEDS.easy);
+  assert.notEqual(DAILY_SEEDS.hard, DAILY_SEEDS.easy);
+  assert.notEqual(DAILY_SEEDS.hard, DAILY_SEEDS.medium);
+
+  const easyOrder = getDailyScheduleOrder('easy');
+  const medOrder = getDailyScheduleOrder('medium');
+  const hardOrder = getDailyScheduleOrder('hard');
+
+  assert.equal(easyOrder.length, EASY_CONDITIONS.length);
+  assert.equal(medOrder.length, MEDIUM_CONDITIONS.length);
+  assert.equal(hardOrder.length, HARD_CONDITIONS.length);
+  assert.deepEqual(getDailyScheduleOrder(MEDIUM_CONDITIONS), medOrder);
+  assert.deepEqual(getDailyScheduleOrder(HARD_CONDITIONS), hardOrder);
+
+  const dateKey = '2026-12-16';
+  const easyCase = getDailyCase(dateKey, 'easy');
+  const medCaseByStr = getDailyCase(dateKey, 'medium');
+  const medCaseByArr = getDailyCase(dateKey, MEDIUM_CONDITIONS);
+  const hardCaseByStr = getDailyCase(dateKey, 'hard');
+  const hardCaseByArr = getDailyCase(dateKey, HARD_CONDITIONS);
+
+  assert.equal(easyCase.difficulty, 'easy');
+  assert.equal(medCaseByStr.difficulty, 'medium');
+  assert.equal(hardCaseByStr.difficulty, 'hard');
+  assert.equal(easyCase.caseNumber, medCaseByStr.caseNumber);
+  assert.equal(medCaseByStr.caseNumber, hardCaseByStr.caseNumber);
+
+  assert.equal(medCaseByStr.condition.id, medCaseByArr.condition.id);
+  assert.equal(hardCaseByStr.condition.id, hardCaseByArr.condition.id);
+  assert.equal(easyCase.condition.difficulty, 'easy');
+  assert.equal(medCaseByStr.condition.difficulty, 'medium');
+  assert.equal(hardCaseByStr.condition.difficulty, 'hard');
+
+  // Distinct daily conditions across all 3 tiers on the same date
+  assert.equal(new Set([
+    easyCase.condition.id,
+    medCaseByStr.condition.id,
+    hardCaseByStr.condition.id
+  ]).size, 3);
+
+  // getCaseById searches ALL_CONDITIONS when tier omitted, and scopes when tier provided
+  const sampleMed = MEDIUM_CONDITIONS[0];
+  const sampleHard = HARD_CONDITIONS[0];
+  assert.equal(getCaseById('asthma').id, 'asthma');
+  assert.equal(getCaseById(sampleMed.id).id, sampleMed.id);
+  assert.equal(getCaseById(sampleHard.id).id, sampleHard.id);
+  assert.equal(getCaseById(sampleMed.id, 'easy'), null);
+  assert.equal(getCaseById(sampleHard.id, 'medium'), null);
+  assert.equal(getCaseById(sampleHard.id, 'hard').id, sampleHard.id);
+});
+
+test('game.js scopes guesses, searchConditions, and share text to active difficulty tier', () => {
+  const medTarget = MEDIUM_CONDITIONS[0];
+  const medWrong = MEDIUM_CONDITIONS[1];
+  const hardTarget = HARD_CONDITIONS[0];
+  const hardWrong = HARD_CONDITIONS[1];
+
+  let medState = createRoundState({
+    mode: 'daily',
+    dateKey: '2026-12-16',
+    caseNumber: 350,
+    condition: medTarget
+  });
+  assert.equal(medState.difficulty, 'medium');
+
+  // Cross-tier guesses must be rejected with UNKNOWN_CONDITION
+  const crossEasyInMed = submitGuess(medState, 'asthma');
+  assert.equal(crossEasyInMed.error, 'UNKNOWN_CONDITION');
+  assert.equal(crossEasyInMed.state.guesses.length, 0);
+
+  const crossHardInMed = submitGuess(medState, hardTarget.id);
+  assert.equal(crossHardInMed.error, 'UNKNOWN_CONDITION');
+
+  // Valid Medium guess & skip preserve difficulty
+  medState = submitGuess(medState, medWrong.id).state;
+  assert.equal(medState.difficulty, 'medium');
+  medState = skipForClue(medState).state;
+  assert.equal(medState.difficulty, 'medium');
+  medState = submitGuess(medState, medTarget.id).state;
+  assert.equal(medState.status, 'won');
+
+  const medShare = buildShareText(medState, medTarget);
+  assert.ok(medShare.includes('ClueClinic — Case #350 (2026-12-16) · Medium'));
+  assert.equal(medShare.toLowerCase().includes(medTarget.name.toLowerCase()), false);
+
+  // Practice Hard share text
+  let hardPractice = createRoundState({
+    mode: 'practice',
+    difficulty: 'hard',
+    dateKey: '2026-12-16',
+    caseNumber: null,
+    condition: hardTarget
+  });
+  hardPractice = submitGuess(hardPractice, hardWrong.id).state;
+  hardPractice = submitGuess(hardPractice, hardTarget.id).state;
+  const hardShare = buildShareText(hardPractice, hardTarget);
+  assert.ok(hardShare.includes('ClueClinic — Practice Case · Hard'));
+  assert.equal(hardShare.toLowerCase().includes(hardTarget.name.toLowerCase()), false);
+
+  // Tier-scoped searchConditions
+  assert.deepEqual(searchConditions('asthma', 'medium'), []);
+  assert.deepEqual(searchConditions('asthma', 'hard'), []);
+  const medResults = searchConditions(medTarget.name.slice(0, 5), 'medium');
+  assert.ok(medResults.some((c) => c.id === medTarget.id));
+  assert.ok(medResults.every((c) => c.difficulty === 'medium'));
+  const hardResults = searchConditions(hardTarget.name.slice(0, 5), 'hard');
+  assert.ok(hardResults.some((c) => c.id === hardTarget.id));
+  assert.ok(hardResults.every((c) => c.difficulty === 'hard'));
+});
+
+test('storage.js isolates daily rounds, stats, and preferences per difficulty and prevents legacy v1 or memoryStore leaks', () => {
+  function createMockLocalStorage() {
+    const store = new Map();
+    return {
+      store,
+      api: {
+        getItem(k) {
+          return store.has(k) ? store.get(k) : null;
+        },
+        setItem(k, v) {
+          store.set(k, String(v));
+        },
+        removeItem(k) {
+          store.delete(k);
+        },
+        clear() {
+          store.clear();
+        }
+      }
+    };
+  }
+
+  // 1. Simulate restricted context (no localStorage) so memoryStore is populated
+  delete global.localStorage;
+  saveDifficultyPreference('hard');
+  assert.equal(loadDifficultyPreference(), 'hard');
+
+  const mock1 = createMockLocalStorage();
+  global.localStorage = mock1.api;
+
+  try {
+    // memoryStore MUST NOT leak into a fresh localStorage whose getItem returns null
+    assert.equal(loadDifficultyPreference(), 'easy');
+
+    // Legacy v1 rounds & stats fall back ONLY for 'easy', never 'medium' or 'hard'
+    const easyCond = getCaseById('asthma', 'easy');
+    const medCond = MEDIUM_CONDITIONS[0];
+    const hardCond = HARD_CONDITIONS[0];
+
+    const legacyEasyRound = createRoundState({
+      mode: 'daily',
+      dateKey: '2026-12-16',
+      caseNumber: 350,
+      condition: easyCond
+    });
+    mock1.store.set(STORAGE_KEYS.ROUNDS, JSON.stringify({ '2026-12-16': legacyEasyRound }));
+    mock1.store.set(STORAGE_KEYS.STATS, JSON.stringify({
+      played: 5,
+      won: 4,
+      currentStreak: 3,
+      maxStreak: 4,
+      distribution: [1, 2, 1, 0, 0, 0],
+      lastCompletedDate: '2026-12-15'
+    }));
+
+    assert.equal(loadDailyRound('2026-12-16', 'easy').targetId, easyCond.id);
+    assert.equal(loadDailyRound('2026-12-16', 'medium'), null);
+    assert.equal(loadDailyRound('2026-12-16', 'hard'), null);
+
+    assert.equal(loadStats('easy').played, 5);
+    assert.equal(loadStats('medium').played, 0);
+    assert.equal(loadStats('hard').played, 0);
+
+    // Independent daily rounds on the SAME dateKey across Easy, Medium, and Hard
+    const medRound = submitGuess(
+      createRoundState({ mode: 'daily', difficulty: 'medium', dateKey: '2026-12-16', caseNumber: 350, condition: medCond }),
+      MEDIUM_CONDITIONS[1].id
+    ).state;
+    const hardRound = createRoundState({
+      mode: 'daily',
+      difficulty: 'hard',
+      dateKey: '2026-12-16',
+      caseNumber: 350,
+      condition: hardCond
+    });
+
+    assert.equal(saveDailyRound('2026-12-16', medRound, 'medium'), true);
+    assert.equal(saveDailyRound('2026-12-16', hardRound, 'hard'), true);
+
+    assert.equal(loadDailyRound('2026-12-16', 'easy').targetId, easyCond.id);
+    assert.equal(loadDailyRound('2026-12-16', 'medium').targetId, medCond.id);
+    assert.equal(loadDailyRound('2026-12-16', 'medium').guesses.length, 1);
+    assert.equal(loadDailyRound('2026-12-16', 'hard').targetId, hardCond.id);
+    assert.equal(loadDailyRound('2026-12-16', 'hard').guesses.length, 0);
+
+    // Practice rounds never persist in any tier
+    const medPractice = createRoundState({ mode: 'practice', difficulty: 'medium', dateKey: '2026-12-16', caseNumber: null, condition: MEDIUM_CONDITIONS[2] });
+    assert.equal(saveDailyRound('2026-12-16', medPractice, 'medium'), false);
+    assert.equal(loadDailyRound('2026-12-16', 'medium').targetId, medCond.id);
+
+    // Independent stats per difficulty + loadAllStats
+    saveStats({ played: 2, won: 1, currentStreak: 1, maxStreak: 1, distribution: [0, 1, 0, 0, 0, 0], lastCompletedDate: '2026-12-16' }, 'medium');
+    saveStats({ played: 3, won: 3, currentStreak: 3, maxStreak: 3, distribution: [1, 1, 1, 0, 0, 0], lastCompletedDate: '2026-12-16' }, 'hard');
+
+    const allStats = loadAllStats();
+    assert.equal(allStats.easy.played, 5);
+    assert.equal(allStats.medium.played, 2);
+    assert.equal(allStats.hard.played, 3);
+    assert.equal(allStats.hard.currentStreak, 3);
+
+    // Difficulty preference round-trip & invalid input normalization
+    assert.equal(saveDifficultyPreference('medium'), 'medium');
+    assert.equal(loadDifficultyPreference(), 'medium');
+    assert.equal(saveDifficultyPreference('invalid'), 'easy');
+    assert.equal(loadDifficultyPreference(), 'easy');
+
+    // Corrupt v2 storage recovers cleanly without throwing
+    mock1.store.set(STORAGE_KEYS.ROUNDS_V2, '{corrupt');
+    mock1.store.set(STORAGE_KEYS.STATS_V2, '{corrupt');
+    assert.equal(loadDailyRound('2026-12-16', 'medium'), null);
+    assert.deepEqual(loadStats('medium'), getDefaultStats());
+
+    // Clearing localStorage resets to defaults without leaking memoryStore
+    mock1.api.clear();
+    assert.equal(loadDifficultyPreference(), 'easy');
+    assert.deepEqual(loadStats('hard'), getDefaultStats());
   } finally {
     delete global.localStorage;
   }

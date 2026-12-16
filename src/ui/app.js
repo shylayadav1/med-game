@@ -7,6 +7,23 @@
 
   var BODY_SYSTEMS = ClueClinic.BODY_SYSTEMS;
   var CONDITIONS = ClueClinic.CONDITIONS;
+  var DIFFICULTIES = ClueClinic.DIFFICULTIES || ['easy', 'medium', 'hard'];
+  var normalizeDifficulty = ClueClinic.normalizeDifficulty || function (d) {
+    return (d === 'medium' || d === 'hard') ? d : 'easy';
+  };
+  var getConditionsForDifficulty = ClueClinic.getConditionsForDifficulty || function () {
+    return CONDITIONS;
+  };
+  var getDifficultyMeta = ClueClinic.getDifficultyMeta || function (d) {
+    var norm = normalizeDifficulty(d);
+    if (norm === 'medium') {
+      return { id: 'medium', label: 'Medium', audience: 'High School & College' };
+    }
+    if (norm === 'hard') {
+      return { id: 'hard', label: 'Hard', audience: 'Medical Students' };
+    }
+    return { id: 'easy', label: 'Easy', audience: 'Younger Students' };
+  };
   var formatLocalDate = ClueClinic.formatLocalDate;
   var parseDateKey = ClueClinic.parseDateKey;
   var getDailyCase = ClueClinic.getDailyCase;
@@ -25,8 +42,17 @@
   var saveDailyRound = ClueClinic.saveDailyRound;
   var loadStats = ClueClinic.loadStats;
   var saveStats = ClueClinic.saveStats;
+  var loadDifficultyPreference = ClueClinic.loadDifficultyPreference || function () {
+    return 'easy';
+  };
+  var saveDifficultyPreference = ClueClinic.saveDifficultyPreference || function (d) {
+    return normalizeDifficulty(d);
+  };
 
   // DOM References
+  var difficultyBarEl = document.getElementById('difficulty-bar');
+  var difficultyBtnEls = difficultyBarEl ? difficultyBarEl.querySelectorAll('[data-difficulty]') : [];
+  var difficultyBadgeEl = document.getElementById('difficulty-badge');
   var caseHeaderEl = document.getElementById('case-header');
   var guessPipsEl = document.getElementById('guess-pips');
   var guessesCounterEl = document.getElementById('guesses-counter');
@@ -62,18 +88,51 @@
   var practiceBtnEl = document.getElementById('practice-btn');
   var howToPlayModalEl = document.getElementById('how-to-play-modal');
   var statsModalEl = document.getElementById('stats-modal');
+  var statsTabsEl = document.getElementById('stats-tabs');
+  var statsTabEls = statsTabsEl ? statsTabsEl.querySelectorAll('[data-difficulty]') : [];
   var statsModalBodyEl = document.getElementById('stats-modal-body');
 
   // Application State
+  var currentDifficulty = 'easy';
+  var activeDateKey = formatLocalDate();
   var roundState = null;
   var targetCondition = null;
   var currentMatches = [];
   var isListOpen = false;
   var activeIndex = -1;
   var isBrowseOpen = false;
-  var practiceSeenIds = [];
+  var practiceSeenIdsByDifficulty = { easy: [], medium: [], hard: [] };
+  var activeStatsTab = 'easy';
   var activeModalEl = null;
   var lastModalTriggerEl = null;
+
+  var PLACEHOLDERS_BY_DIFFICULTY = {
+    easy: 'Search a condition (e.g. cold, asthma, earache)...',
+    medium: 'Search a condition (e.g. pneumonia, lupus, gout)...',
+    hard: 'Search a condition (e.g. sarcoidosis, myasthenia gravis, TTP)...'
+  };
+
+  var NOTE_HEADINGS_BY_DIFFICULTY = {
+    easy: {
+      explanation: "What's Happening Inside",
+      takeaway: 'Junior Science Takeaway',
+      care: 'When to Tell an Adult or Doctor'
+    },
+    medium: {
+      explanation: 'Clinical Mechanism',
+      takeaway: 'Biology & Clinical Takeaway',
+      care: 'Clinical Care Note'
+    },
+    hard: {
+      explanation: 'Pathophysiology',
+      takeaway: 'Board Pearl',
+      care: 'Management & Red Flags'
+    }
+  };
+
+  function activeConditions() {
+    return getConditionsForDifficulty(currentDifficulty);
+  }
 
   function formatDisplayDate(dateKey) {
     if (typeof dateKey !== 'string') {
@@ -129,9 +188,13 @@
     return ids;
   }
 
-  function loadOrStartDailyRound(dateKey) {
-    var daily = getDailyCase(dateKey, CONDITIONS);
-    var saved = loadDailyRound(daily.dateKey);
+  function loadOrStartDailyRound(dateKey, difficulty) {
+    var diff = normalizeDifficulty(difficulty !== undefined ? difficulty : currentDifficulty);
+    currentDifficulty = diff;
+    var bank = getConditionsForDifficulty(diff);
+    var daily = getDailyCase(dateKey, bank, diff);
+    activeDateKey = daily.dateKey;
+    var saved = loadDailyRound(daily.dateKey, diff);
     if (
       saved &&
       saved.mode === 'daily' &&
@@ -145,46 +208,85 @@
     targetCondition = daily.condition;
     roundState = createRoundState({
       mode: 'daily',
+      difficulty: diff,
       dateKey: daily.dateKey,
       caseNumber: daily.caseNumber,
       condition: daily.condition
     });
   }
 
-  function startPracticeRound(specificCondition) {
+  function startPracticeRound(specificCondition, difficulty) {
+    var diff = normalizeDifficulty(
+      difficulty !== undefined
+        ? difficulty
+        : (specificCondition && specificCondition.difficulty ? specificCondition.difficulty : currentDifficulty)
+    );
+    currentDifficulty = diff;
+    var bank = getConditionsForDifficulty(diff);
+    var seenIds = practiceSeenIdsByDifficulty[diff] || [];
+    practiceSeenIdsByDifficulty[diff] = seenIds;
+
     var chosen = specificCondition || null;
     if (!chosen) {
       var currentId = targetCondition ? targetCondition.id : null;
-      var pool = CONDITIONS.filter(function (c) {
-        return c.id !== currentId && practiceSeenIds.indexOf(c.id) === -1;
+      var pool = bank.filter(function (c) {
+        return c.id !== currentId && seenIds.indexOf(c.id) === -1;
       });
       if (pool.length === 0) {
-        practiceSeenIds = currentId ? [currentId] : [];
-        pool = CONDITIONS.filter(function (c) {
+        seenIds = currentId ? [currentId] : [];
+        practiceSeenIdsByDifficulty[diff] = seenIds;
+        pool = bank.filter(function (c) {
           return c.id !== currentId;
         });
       }
       if (pool.length === 0) {
-        pool = CONDITIONS;
+        pool = bank;
       }
       var idx = Math.floor(Math.random() * pool.length);
       chosen = pool[idx];
     }
 
-    if (chosen && practiceSeenIds.indexOf(chosen.id) === -1) {
-      practiceSeenIds.push(chosen.id);
+    if (chosen && seenIds.indexOf(chosen.id) === -1) {
+      seenIds.push(chosen.id);
     }
 
     targetCondition = chosen;
     roundState = createRoundState({
       mode: 'practice',
+      difficulty: diff,
       dateKey: formatLocalDate(),
       caseNumber: null,
       condition: chosen
     });
   }
 
+  function setDifficulty(nextDiff) {
+    var normalized = normalizeDifficulty(nextDiff);
+    if (normalized === currentDifficulty) {
+      return;
+    }
+
+    currentDifficulty = normalized;
+    saveDifficultyPreference(normalized);
+
+    guessInputEl.value = '';
+    setInputFeedback('');
+    showStatusBanner('');
+    closeAutocomplete();
+    closeBrowseDrawer();
+
+    if (roundState && roundState.mode === 'practice') {
+      startPracticeRound(null, normalized);
+    } else {
+      loadOrStartDailyRound(activeDateKey || formatLocalDate(), normalized);
+    }
+    renderAll();
+  }
+
   function initFromUrl() {
+    currentDifficulty = normalizeDifficulty(loadDifficultyPreference());
+    activeDateKey = formatLocalDate();
+
     var params;
     try {
       params = new URLSearchParams(window.location.search || '');
@@ -192,45 +294,59 @@
       params = null;
     }
 
+    var diffParam = params ? params.get('difficulty') : null;
+    if (diffParam !== null) {
+      var trimmedDiff = diffParam.trim().toLowerCase();
+      if (DIFFICULTIES.indexOf(trimmedDiff) !== -1) {
+        currentDifficulty = trimmedDiff;
+      }
+    }
+
     var caseParam = params ? params.get('case') : null;
     var dateParam = params ? params.get('date') : null;
 
     if (caseParam !== null && caseParam.trim() !== '') {
-      var foundCase = getCaseById(caseParam.trim(), CONDITIONS);
+      var foundCase = getCaseById(caseParam.trim());
       if (foundCase) {
+        currentDifficulty = normalizeDifficulty(foundCase.difficulty || currentDifficulty);
         showStatusBanner('');
-        startPracticeRound(foundCase);
+        startPracticeRound(foundCase, currentDifficulty);
         return;
       }
       showStatusBanner("We couldn't find that case ID, so today's daily case is loaded instead.");
-      loadOrStartDailyRound(formatLocalDate());
+      loadOrStartDailyRound(formatLocalDate(), currentDifficulty);
       return;
     }
 
     if (dateParam !== null && dateParam.trim() !== '') {
       var trimmedDate = dateParam.trim();
       if (parseDateKey(trimmedDate) !== null) {
+        activeDateKey = trimmedDate;
         showStatusBanner('');
-        loadOrStartDailyRound(trimmedDate);
+        loadOrStartDailyRound(trimmedDate, currentDifficulty);
         return;
       }
       showStatusBanner("That date wasn't valid, so today's daily case is loaded instead.");
-      loadOrStartDailyRound(formatLocalDate());
+      loadOrStartDailyRound(formatLocalDate(), currentDifficulty);
       return;
     }
 
     showStatusBanner('');
-    loadOrStartDailyRound(formatLocalDate());
+    loadOrStartDailyRound(activeDateKey, currentDifficulty);
   }
 
   function persistIfDaily() {
     if (!roundState || roundState.mode !== 'daily') {
       return;
     }
-    saveDailyRound(roundState.dateKey, roundState);
+    var diff = normalizeDifficulty(roundState.difficulty || currentDifficulty);
+    saveDailyRound(roundState.dateKey, roundState, diff);
     if (roundState.status !== 'playing') {
-      var nextStats = updateStatsAfterRound(loadStats(), roundState);
-      saveStats(nextStats);
+      var nextStats = updateStatsAfterRound(loadStats(diff), roundState);
+      saveStats(nextStats, diff);
+      if (activeModalEl === statsModalEl && !statsModalEl.hidden) {
+        renderStatsModal();
+      }
     }
   }
 
@@ -396,8 +512,30 @@
     }
   }
 
+  function renderDifficultyUI() {
+    for (var i = 0; i < difficultyBtnEls.length; i++) {
+      var btn = difficultyBtnEls[i];
+      var btnDiff = btn.getAttribute('data-difficulty');
+      var isAct = btnDiff === currentDifficulty;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    }
+
+    var meta = getDifficultyMeta(currentDifficulty);
+    if (difficultyBadgeEl) {
+      difficultyBadgeEl.textContent = meta.label + ' · ' + meta.audience;
+      difficultyBadgeEl.className = 'difficulty-badge is-' + currentDifficulty;
+    }
+
+    if (guessInputEl) {
+      guessInputEl.placeholder = PLACEHOLDERS_BY_DIFFICULTY[currentDifficulty] || PLACEHOLDERS_BY_DIFFICULTY.easy;
+    }
+  }
+
   // Rendering Functions
   function renderHeader() {
+    renderDifficultyUI();
+
     if (roundState.mode === 'daily') {
       caseHeaderEl.textContent = 'Case #' + roundState.caseNumber + ' · ' + formatDisplayDate(roundState.dateKey);
       practiceBtnEl.textContent = 'Practice';
@@ -472,10 +610,11 @@
   function renderBrowseDrawer() {
     browseDrawerEl.innerHTML = '';
     var guessedIds = getGuessedIds();
+    var bank = activeConditions();
 
     for (var s = 0; s < BODY_SYSTEMS.length; s++) {
       var systemName = BODY_SYSTEMS[s];
-      var systemConditions = CONDITIONS.filter(function (c) {
+      var systemConditions = bank.filter(function (c) {
         return c.bodySystem === systemName;
       }).sort(function (a, b) {
         return a.name.localeCompare(b.name);
@@ -659,13 +798,14 @@
     factsRow.appendChild(factContag);
     outcomePanelEl.appendChild(factsRow);
 
+    var noteHeadings = NOTE_HEADINGS_BY_DIFFICULTY[currentDifficulty] || NOTE_HEADINGS_BY_DIFFICULTY.easy;
     var noteSection = document.createElement('div');
     noteSection.className = 'note-section';
 
     var expBlock = document.createElement('div');
     expBlock.className = 'note-block';
     var expTitle = document.createElement('h3');
-    expTitle.textContent = "What's Happening Inside";
+    expTitle.textContent = noteHeadings.explanation;
     var expBody = document.createElement('p');
     expBody.textContent = targetCondition.explanation;
     expBlock.appendChild(expTitle);
@@ -675,7 +815,7 @@
     var takeBlock = document.createElement('div');
     takeBlock.className = 'note-block';
     var takeTitle = document.createElement('h3');
-    takeTitle.textContent = 'Junior Science Takeaway';
+    takeTitle.textContent = noteHeadings.takeaway;
     var takeBody = document.createElement('p');
     takeBody.textContent = targetCondition.takeawayFact;
     takeBlock.appendChild(takeTitle);
@@ -685,7 +825,7 @@
     var careBlock = document.createElement('div');
     careBlock.className = 'note-block note-care';
     var careTitle = document.createElement('h3');
-    careTitle.textContent = 'When to Tell an Adult or Doctor';
+    careTitle.textContent = noteHeadings.care;
     var careBody = document.createElement('p');
     careBody.textContent = targetCondition.careNote;
     careBlock.appendChild(careTitle);
@@ -751,9 +891,9 @@
       closeAutocomplete();
       closeBrowseDrawer();
       if (isDailyMode) {
-        startPracticeRound(null);
+        startPracticeRound(null, currentDifficulty);
       } else {
-        loadOrStartDailyRound(formatLocalDate());
+        loadOrStartDailyRound(activeDateKey || formatLocalDate(), currentDifficulty);
       }
       renderAll();
     });
@@ -868,7 +1008,7 @@
       return;
     }
 
-    currentMatches = searchConditions(trimmed, CONDITIONS, getGuessedIds());
+    currentMatches = searchConditions(trimmed, activeConditions(), getGuessedIds());
     activeIndex = -1;
     isListOpen = true;
     autocompleteListEl.innerHTML = '';
@@ -924,9 +1064,10 @@
     }
 
     var guessedIds = getGuessedIds();
+    var bank = activeConditions();
 
     // 1. Exact case-insensitive match on name (unguessed)
-    var unguessedNameMatches = CONDITIONS.filter(function (c) {
+    var unguessedNameMatches = bank.filter(function (c) {
       return guessedIds.indexOf(c.id) === -1 && c.name.toLowerCase() === norm;
     });
     if (unguessedNameMatches.length === 1) {
@@ -934,7 +1075,7 @@
     }
 
     // 2. Exact case-insensitive match on unique alias (unguessed)
-    var unguessedAliasMatches = CONDITIONS.filter(function (c) {
+    var unguessedAliasMatches = bank.filter(function (c) {
       if (guessedIds.indexOf(c.id) !== -1 || !Array.isArray(c.aliases)) {
         return false;
       }
@@ -947,7 +1088,7 @@
     }
 
     // 3. Check if already guessed
-    var alreadyGuessed = CONDITIONS.filter(function (c) {
+    var alreadyGuessed = bank.filter(function (c) {
       if (guessedIds.indexOf(c.id) === -1) {
         return false;
       }
@@ -970,7 +1111,7 @@
       return;
     }
 
-    var res = submitGuess(roundState, conditionId, CONDITIONS);
+    var res = submitGuess(roundState, conditionId, activeConditions());
     if (res.error) {
       if (res.error === 'DUPLICATE_GUESS') {
         setInputFeedback('You already guessed that condition. Try another one.', false);
@@ -1019,7 +1160,7 @@
     if (!roundState || roundState.status !== 'playing') {
       return;
     }
-    var res = skipForClue(roundState, CONDITIONS);
+    var res = skipForClue(roundState, activeConditions());
     if (res.error) {
       return;
     }
@@ -1047,7 +1188,18 @@
 
   // Modals
   function renderStatsModal() {
-    var stats = loadStats();
+    var tabDiff = normalizeDifficulty(activeStatsTab || currentDifficulty);
+    activeStatsTab = tabDiff;
+
+    for (var t = 0; t < statsTabEls.length; t++) {
+      var tabEl = statsTabEls[t];
+      var isTabAct = tabEl.getAttribute('data-difficulty') === tabDiff;
+      tabEl.classList.toggle('is-active', isTabAct);
+      tabEl.setAttribute('aria-selected', isTabAct ? 'true' : 'false');
+    }
+
+    var stats = loadStats(tabDiff);
+    var meta = getDifficultyMeta(tabDiff);
     var winPct = stats.played > 0 ? Math.round((stats.won / stats.played) * 100) : 0;
 
     statsModalBodyEl.innerHTML = '';
@@ -1120,7 +1272,7 @@
 
     var note = document.createElement('p');
     note.className = 'stats-note';
-    note.textContent = 'Daily cases count toward your stats and streak. Practice rounds do not affect daily stats.';
+    note.textContent = 'Daily ' + meta.label + ' (' + meta.audience + ') cases count toward this level\u2019s stats and streak. Practice rounds do not affect daily stats.';
     statsModalBodyEl.appendChild(note);
   }
 
@@ -1131,6 +1283,7 @@
     lastModalTriggerEl = triggerEl || document.activeElement;
     activeModalEl = modalEl;
     if (modalEl === statsModalEl) {
+      activeStatsTab = currentDifficulty;
       renderStatsModal();
     }
     modalEl.hidden = false;
@@ -1222,6 +1375,23 @@
     openModal(statsModalEl, statsBtnEl);
   });
 
+  for (var db = 0; db < difficultyBtnEls.length; db++) {
+    (function (btn) {
+      btn.addEventListener('click', function () {
+        setDifficulty(btn.getAttribute('data-difficulty'));
+      });
+    })(difficultyBtnEls[db]);
+  }
+
+  for (var st = 0; st < statsTabEls.length; st++) {
+    (function (tabBtn) {
+      tabBtn.addEventListener('click', function () {
+        activeStatsTab = normalizeDifficulty(tabBtn.getAttribute('data-difficulty'));
+        renderStatsModal();
+      });
+    })(statsTabEls[st]);
+  }
+
   practiceBtnEl.addEventListener('click', function () {
     showStatusBanner('');
     setInputFeedback('');
@@ -1230,9 +1400,9 @@
     closeBrowseDrawer();
 
     if (roundState && roundState.mode === 'daily') {
-      startPracticeRound(null);
+      startPracticeRound(null, currentDifficulty);
     } else {
-      loadOrStartDailyRound(formatLocalDate());
+      loadOrStartDailyRound(activeDateKey || formatLocalDate(), currentDifficulty);
     }
     renderAll();
   });
